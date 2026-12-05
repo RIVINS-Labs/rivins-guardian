@@ -16,6 +16,19 @@ const CONFIG = {
 // Houdt de laatste berichttekst per user bij voor duplicate-detectie (in-memory, licht)
 const lastMessages = new Map(); // userId -> { text, count }
 
+// Webhooks van onze eigen Arma-servers (#serverstatuschannel, killfeed, adminlog ...)
+// posten elke paar minuten hetzelfde statusbericht. Dat is geen spam: zonder deze
+// uitzondering gaf dat "Herhaald identiek bericht 1386x" in #guardian-alerts.
+// Een webhook-bericht telt daarom alleen mee voor flooding/duplicaten als het
+// iemand probeert te bereiken: @everyone/@here, een rol- of user-mention.
+// Het DeathWish-patroon (invite + @everyone) en mass-mentions blijven altijd
+// gecontroleerd, en een webhook die ineens >5 berichten in 10 s stuurt blijft
+// antiRaid.checkWebhookActivity (kritiek alarm) triggeren.
+function webhookReachesPeople(message) {
+  const m = message.mentions;
+  return Boolean(m && (m.everyone || m.users.size > 0 || m.roles.size > 0));
+}
+
 function isExempt(member, exemptRoleIds) {
   if (!member) return false;
   if (member.permissions?.has('Administrator')) return true;
@@ -29,16 +42,20 @@ async function handleMessage(message, { exemptRoleIds = [], onViolation }) {
   const authorId = message.webhookId ? `webhook:${message.webhookId}` : message.author.id;
   const violations = [];
 
+  const countRepeats = !message.webhookId || webhookReachesPeople(message);
+
   // 1. Bericht-flooding
   trackAction(authorId, 'message');
   const recent = countRecentActions(authorId, 'message', CONFIG.MESSAGE_WINDOW_MS);
-  if (recent > CONFIG.MESSAGE_LIMIT) {
+  if (countRepeats && recent > CONFIG.MESSAGE_LIMIT) {
     violations.push(`Message flooding: ${recent} berichten in ${CONFIG.MESSAGE_WINDOW_MS}ms`);
   }
 
   // 2. Duplicate/herhaalde berichten (precies het "JOIN DeathWish..." x12-patroon)
   const prev = lastMessages.get(authorId);
-  if (prev && prev.text === message.content && message.content.length > 0) {
+  if (!countRepeats) {
+    // statusbericht van een eigen webhook: niet als duplicaat tellen
+  } else if (prev && prev.text === message.content && message.content.length > 0) {
     prev.count += 1;
     if (prev.count >= CONFIG.DUPLICATE_LIMIT) {
       violations.push(`Herhaald identiek bericht ${prev.count}x`);
@@ -70,4 +87,4 @@ async function handleMessage(message, { exemptRoleIds = [], onViolation }) {
   }
 }
 
-module.exports = { handleMessage, CONFIG };
+module.exports = { handleMessage, CONFIG, webhookReachesPeople };
